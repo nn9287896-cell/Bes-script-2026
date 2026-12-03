@@ -1,4 +1,4 @@
--- NIGHTSAKEN 1.1.4 (Fix log nil + AutoBlock Anim-priority + Sound-learn + Slasher fallback)
+-- NIGHTSAKEN 1.1.2 (Silent Aim Target Selection)
 -- Owner: molettao5 duongji67 and bachdi
 
 local Players = game:GetService("Players")
@@ -50,9 +50,8 @@ local CONFIG = {
     Shoot_Aim_helper_method = "HumanoidRoot Lock",
     Shoot_Aim_helper_look_loock = 1.6,
     Shoot_360_Spin = false, SilentAimDusekkar = false,
+    SilentAimTarget = "Killers", -- MỚI: "Killers" hoặc "Survivors"
 }
-
-local function log(msg) if CONFIG.DEBUG then warn("[NS] " .. tostring(msg)) end end
 
 local _remote = nil
 local ShadAutoSlash = { Enabled = false, Delay = 0.1, Distance = 10, Thread = nil }
@@ -74,7 +73,7 @@ local ESP_GenRounds = {}
 
 local KILLER_HITBOX = {
     ["c00lkidd"] = { dura = 0.27, life = 0.27, width = 5, length = 8, height = 5 },
-    ["Slasher"] = { dura = 0.35, life = 0.35, width = 5, length = 8, height = 5 },
+    ["Slasher"] = { dura = 0.35, life = 0.35 },
     ["1x1x1x1"] = { dura = 0.45, life = 0.45 },
     ["JohnDoe"] = { dura = 0.45, life = 0.45 },
     ["John Doe"] = { dura = 0.45, life = 0.45 },
@@ -175,229 +174,6 @@ local M1_KEYWORDS = { "swing","slash","m1","swipe","stab","lunge","claw","punch"
 local _ab_seen, _ab_hooked, _ab_animHooked = {}, {}, {}
 local _ab_active = false
 
--- ===== DYNAMIC SCAN + SOUND-LEARN (NergPlus-style) =====
-local A655_SWING = {}
-local A742o_ANIM = {}
-local _soundLastChange = setmetatable({}, { __mode = "k" })
-
-local M1_ROLES_SOUND = { "Swing","Slash","SlashGround","Bite","Stab","Attack","EnragedSlash","GolemSlash","SlashAir","Smash","Claw","Lunge" }
-local M1_ROLES_ANIM  = { "Attack","Slash","SlashAir","EnragedSlash","Bite","Stab","SlashGround","GolemSlash","Swing","Smash","Claw","Lunge","Punch" }
-local BLOCK_ROLES_ANIM = { "Block","Parry" }
-
-local function extractIds(val, out, depth)
-    if (depth or 0) > 3 or val == nil then return end
-    if type(val) == "string" or type(val) == "number" then
-        local id = tostring(val):match("%d+")
-        if id then out[id] = true end
-    elseif typeof(val) == "Instance" then
-        if val:IsA("Animation") then
-            local id = tostring(val.AnimationId):match("%d+")
-            if id then out[id] = true end
-        elseif val:IsA("Sound") then
-            local id = tostring(val.SoundId):match("%d+")
-            if id then out[id] = true end
-        end
-    elseif type(val) == "table" then
-        for _, v in pairs(val) do extractIds(v, out, (depth or 0) + 1) end
-    end
-end
-
-local function scanConfig(cfgInst, killerName, isSkin)
-    if not (cfgInst and cfgInst:IsA("ModuleScript")) then return end
-    local ok, tab = pcall(require, cfgInst)
-    if not (ok and type(tab) == "table") then return end
-
-    if type(tab.Sounds) == "table" then
-        local foundRole = false
-        for _, role in ipairs(M1_ROLES_SOUND) do
-            if tab.Sounds[role] then
-                local ids = {}
-                extractIds(tab.Sounds[role], ids, 0)
-                for id in pairs(ids) do
-                    A655_SWING[id] = killerName
-                    _ab_soundIDs["rbxassetid://" .. id] = true
-                end
-                foundRole = true
-            end
-        end
-        if not foundRole then
-            for k, v in pairs(tab.Sounds) do
-                local klow = tostring(k):lower()
-                if klow:find("swing") or klow:find("slash") or klow:find("attack")
-                or klow:find("bite") or klow:find("stab") or klow:find("m1") then
-                    local ids = {}
-                    extractIds(v, ids, 0)
-                    for id in pairs(ids) do
-                        A655_SWING[id] = killerName
-                        _ab_soundIDs["rbxassetid://" .. id] = true
-                    end
-                end
-            end
-        end
-    end
-
-    if type(tab.Animations) == "table" then
-        local foundRole = false
-        for _, role in ipairs(M1_ROLES_ANIM) do
-            if tab.Animations[role] then
-                local ids = {}
-                extractIds(tab.Animations[role], ids, 0)
-                for id in pairs(ids) do
-                    A742o_ANIM[id] = killerName
-                    SLASHER_ANIM_IDS[id] = true
-                end
-                foundRole = true
-            end
-        end
-        for _, role in ipairs(BLOCK_ROLES_ANIM) do
-            if tab.Animations[role] then
-                local ids = {}
-                extractIds(tab.Animations[role], ids, 0)
-                for id in pairs(ids) do SLASHER_ANIM_IDS[id] = true end
-            end
-        end
-        if not foundRole then
-            for k, v in pairs(tab.Animations) do
-                local klow = tostring(k):lower()
-                if klow:find("slash") or klow:find("swing") or klow:find("attack")
-                or klow:find("bite") or klow:find("stab") or klow:find("m1")
-                or klow:find("block") or klow:find("parry") then
-                    local ids = {}
-                    extractIds(v, ids, 0)
-                    for id in pairs(ids) do
-                        A742o_ANIM[id] = killerName
-                        SLASHER_ANIM_IDS[id] = true
-                    end
-                end
-            end
-        end
-    end
-
-    if CONFIG.DEBUG and isSkin then
-        warn("[NS] scan skin: " .. tostring(killerName))
-    end
-end
-
-local function scanAllKillers()
-    table.clear(A655_SWING)
-    table.clear(A742o_ANIM)
-    local assets = ReplicatedStorage:FindFirstChild("Assets")
-    if not assets then return end
-
-    local killers = assets:FindFirstChild("Killers")
-    if killers then
-        for _, kdir in ipairs(killers:GetChildren()) do
-            local cfg = kdir:FindFirstChild("Config")
-            if cfg then pcall(scanConfig, cfg, kdir.Name, false) end
-        end
-    end
-
-    local skins = assets:FindFirstChild("Skins")
-    local sk = skins and skins:FindFirstChild("Killers")
-    if sk then
-        for _, kdir in ipairs(sk:GetChildren()) do
-            for _, sdir in ipairs(kdir:GetChildren()) do
-                local cfg = sdir:FindFirstChild("Config")
-                if cfg then pcall(scanConfig, cfg, kdir.Name, true) end
-            end
-        end
-    end
-
-    local pf = workspace:FindFirstChild("Players")
-    local kf = pf and pf:FindFirstChild("Killers")
-    if kf then
-        for _, k in ipairs(kf:GetChildren()) do
-            if k:IsA("Model") then
-                local cfg = k:FindFirstChild("Config")
-                if cfg and cfg:IsA("ModuleScript") then
-                    pcall(scanConfig, cfg, k.Name, false)
-                end
-            end
-        end
-    end
-
-    local sCount, aCount = 0, 0
-    for _ in pairs(A655_SWING) do sCount += 1 end
-    for _ in pairs(A742o_ANIM) do aCount += 1 end
-    log(string.format("Dynamic scan: %d sound, %d anim M1 IDs", sCount, aCount))
-end
-
-scanAllKillers()
-task.delay(3, scanAllKillers)
-task.delay(8, scanAllKillers)
-
--- Hook sound changes cho SOUND-LEARN
-local function hookSoundLearn(snd)
-    if not snd or not snd:IsA("Sound") then return end
-    snd:GetPropertyChangedSignal("SoundId"):Connect(function()
-        _soundLastChange[snd] = os.clock()
-    end)
-    _soundLastChange[snd] = os.clock()
-end
-for _, d in ipairs(workspace:GetDescendants()) do
-    if d:IsA("Sound") then hookSoundLearn(d) end
-end
-workspace.DescendantAdded:Connect(function(d)
-    if d:IsA("Sound") then hookSoundLearn(d) end
-end)
-
--- Rescan mid-game
-local function hookKillerForRescan(k)
-    if not (k and k:IsA("Model")) then return end
-    k:GetAttributeChangedSignal("SkinName"):Connect(function()
-        task.delay(0.3, scanAllKillers)
-    end)
-    k:GetPropertyChangedSignal("Name"):Connect(function()
-        task.delay(0.3, scanAllKillers)
-    end)
-    k.AncestryChanged:Connect(function(_, parent)
-        if parent then task.delay(0.3, scanAllKillers) end
-    end)
-    k.DescendantAdded:Connect(function(d)
-        if d.Name == "Config" and d:IsA("ModuleScript") then
-            task.delay(0.3, scanAllKillers)
-        end
-    end)
-end
-
-local kfNow = workspace:FindFirstChild("Players") and workspace.Players:FindFirstChild("Killers")
-if kfNow then
-    for _, k in ipairs(kfNow:GetChildren()) do
-        if k:IsA("Model") then hookKillerForRescan(k) end
-    end
-    kfNow.ChildAdded:Connect(function(k)
-        if k:IsA("Model") then
-            hookKillerForRescan(k)
-            task.delay(0.5, scanAllKillers)
-        end
-    end)
-    kfNow.ChildRemoved:Connect(function()
-        task.delay(0.5, scanAllKillers)
-    end)
-end
-workspace.ChildAdded:Connect(function(c)
-    if c.Name == "Players" then
-        task.delay(1, function()
-            local kf = c:FindFirstChild("Killers")
-            if kf then
-                for _, k in ipairs(kf:GetChildren()) do
-                    if k:IsA("Model") then hookKillerForRescan(k) end
-                end
-                kf.ChildAdded:Connect(function(k)
-                    if k:IsA("Model") then
-                        hookKillerForRescan(k)
-                        task.delay(0.5, scanAllKillers)
-                    end
-                end)
-            end
-        end)
-    end
-end)
-task.spawn(function()
-    while true do task.wait(2); pcall(scanAllKillers) end
-end)
--- ===== END DYNAMIC SCAN =====
-
 local _SilentAimDusekkarEnabled = false
 local _DusekkarHookInstalled = false
 local DUSEKKAR_ANIM_IDS = { ["rbxassetid://121353303159875"]=true,["rbxassetid://107120030929069"]=true,["rbxassetid://118933622288262"]=true,["rbxassetid://77894750279891"]=true }
@@ -414,7 +190,7 @@ local bsRunning, bsDoitmate, bsSpeed = false, false, nil
 local autoCoinFlipThread = nil
 local shootConn1, shootConn2, shootConn3 = nil, nil, nil
 
--- UI
+-- UI ngay sau nhóm local đầu file
 local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
 local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
 local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
@@ -427,8 +203,9 @@ Library.ForceCheckbox = false
 Library.ShowToggleFrameInKeybinds = true
 
 local Window = Library:CreateWindow({
-    Title = "NIGHTSAKEN 1.1.4",
+    Title = "NIGHTSAKEN 1.1.2",
     Footer = "by molettao5 GODSAKEN & duongji1",
+    Icon = 93364949241311,
     NotifySide = "Right",
     ShowCustomCursor = true,
 })
@@ -443,7 +220,9 @@ local Tabs = {
     ["UI Settings"] = Window:AddTab("UI Settings", "settings"),
 }
 
--- LOGIC
+-- FEATURES & LOGIC
+local function log(msg) if CONFIG.DEBUG then warn("[NS] " .. tostring(msg)) end end
+
 local function getRemote()
     if _remote and _remote.Parent then return _remote end
     local ok, re = pcall(function()
@@ -1071,56 +850,21 @@ local function makeHitboxAndCheck(killerModel, onDetected)
     end)
 end
 
--- ===== AUTOBLOCK: Anim ưu tiên, Sound fallback, Sound-learn =====
-local _lastAnimAt = setmetatable({}, { __mode = "k" })
-local _lastFireAt = setmetatable({}, { __mode = "k" })
-local FIRE_DEBOUNCE = 0.35
-local ANIM_WINS_WINDOW = 0.20
-
 local function isM1Sound(snd)
     if not snd or not snd:IsA("Sound") then return false end
     if _ab_soundIDs[snd.SoundId] then return true end
-    local id = tostring(snd.SoundId):match("%d+")
-    if id and A655_SWING[id] then return true end
     local name = snd.Name:lower()
     for _, kw in ipairs(M1_KEYWORDS) do if name:find(kw) then return true end end
     return false
 end
 
-local function _ab_isMe(m)
-    return m and (Players:GetPlayerFromCharacter(m) == LocalPlayer or m.Name == LocalPlayer.Name)
-end
+local function _ab_isMe(m) return m and (Players:GetPlayerFromCharacter(m)==LocalPlayer or m.Name==LocalPlayer.Name) end
 
-local function _ab_canFire(model)
-    local now = os.clock()
-    local last = _lastFireAt[model]
-    if last and (now - last) < FIRE_DEBOUNCE then return false end
-    _lastFireAt[model] = now
-    return true
-end
-
-local function learnSoundFromAnim(model)
-    local now = os.clock()
-    for snd, t0 in pairs(_soundLastChange) do
-        if now - t0 <= 0.6 and snd:IsDescendantOf(model) and snd.SoundId ~= "" then
-            local sid = tostring(snd.SoundId):match("%d+")
-            if sid then
-                _ab_soundIDs["rbxassetid://" .. sid] = true
-                A655_SWING[sid] = model.Name
-            end
-        end
-    end
-end
-
-local function _ab_trigger(model, src)
+local function _ab_trigger(model)
     if not _ab_active or not CONFIG.AutoBlock then return end
     if not model or not model.Parent or _ab_isMe(model) then return end
     if _ab_seen[model] and os.clock() < _ab_seen[model] then return end
-    if not _ab_canFire(model) then return end
     _ab_seen[model] = os.clock() + 0.15
-    if CONFIG.DEBUG and src then
-        warn(string.format("[NS] AB fire (%s) -> %s", tostring(src), model.Name))
-    end
     makeHitboxAndCheck(model, function() fireBlock() end)
 end
 
@@ -1130,14 +874,7 @@ local function _ab_hookSound(snd, model)
     snd.Played:Connect(function()
         if not _ab_active or not CONFIG.AutoBlock then return end
         if not isM1Sound(snd) then return end
-        local m = model or snd:FindFirstAncestorOfClass("Model")
-        if not m then return end
-        local lastAnim = _lastAnimAt[m]
-        if lastAnim and (os.clock() - lastAnim) < ANIM_WINS_WINDOW then
-            if CONFIG.DEBUG then warn("[NS] AB skip sound (anim đã bắt)") end
-            return
-        end
-        _ab_trigger(m, "sound")
+        _ab_trigger(model or snd:FindFirstAncestorOfClass("Model"))
     end)
 end
 
@@ -1148,14 +885,9 @@ local function _ab_hookAnimator(model)
     if not animator or _ab_animHooked[animator] then return end
     _ab_animHooked[animator] = true
     animator.AnimationPlayed:Connect(function(track)
-        if not _ab_active or not CONFIG.AutoBlock then return end
         if not track or not track.Animation then return end
         local id = tostring(track.Animation.AnimationId or ""):gsub("%D", "")
-        if SLASHER_ANIM_IDS[id] or A742o_ANIM[id] then
-            _lastAnimAt[model] = os.clock()
-            pcall(learnSoundFromAnim, model)
-            _ab_trigger(model, "anim")
-        end
+        if SLASHER_ANIM_IDS[id] then _ab_trigger(model) end
     end)
 end
 
@@ -1168,6 +900,7 @@ local function _ab_hookModel(m)
     m.DescendantAdded:Connect(function(d)
         if d:IsA("Sound") and not _ab_isMe(m) then
             pcall(_ab_hookSound, d, m)
+            if isM1Sound(d) then _ab_trigger(m) end
         elseif d:IsA("Animator") and not _ab_isMe(m) then
             pcall(_ab_hookAnimator, m)
         end
@@ -1181,22 +914,11 @@ local function _ab_start()
     if not kf then return end
     for _, c in ipairs(kf:GetChildren()) do if c:IsA("Model") then pcall(_ab_hookModel, c) end end
     kf.ChildAdded:Connect(function(c) if c:IsA("Model") then pcall(_ab_hookModel, c) end end)
-    log("AutoBlock ON (Anim-priority + Sound-learn)")
+    log("AutoBlock ON")
 end
 
-local function _ab_stop()
-    _ab_active = false
-    table.clear(_ab_seen)
-    table.clear(_lastAnimAt)
-    table.clear(_lastFireAt)
-    log("AutoBlock OFF")
-end
-
-local function setAutoBlock(on)
-    CONFIG.AutoBlock = on
-    if on then _ab_start() else _ab_stop() end
-end
--- ===== END AUTOBLOCK =====
+local function _ab_stop() _ab_active = false; table.clear(_ab_seen); log("AutoBlock OFF") end
+local function setAutoBlock(on) CONFIG.AutoBlock = on; if on then _ab_start() else _ab_stop() end end
 
 local function GetClosestKiller(Distance)
     Distance = Distance or 55
@@ -1351,11 +1073,17 @@ local function EnsureDusekkarHook()
             local args = table.pack(...)
             if args[1] == "GetMousePosition" and _SilentAimDusekkarEnabled and IsDusekkarAnimPlaying() then
                 local char = LocalPlayer.Character; local myRoot = char and char:FindFirstChild("HumanoidRootPart")
-                local killers = workspace:FindFirstChild("Players") and workspace.Players:FindFirstChild("Killers")
-                if myRoot and killers then
+                local targetFolder = nil
+                if CONFIG.SilentAimTarget == "Survivors" then
+                    targetFolder = workspace:FindFirstChild("Players") and workspace.Players:FindFirstChild("Survivors")
+                else
+                    targetFolder = workspace:FindFirstChild("Players") and workspace.Players:FindFirstChild("Killers")
+                end
+
+                if myRoot and targetFolder then
                     local nearest, nd = nil, math.huge
-                    for _, k in ipairs(killers:GetChildren()) do
-                        if k:IsA("Model") then
+                    for _, k in ipairs(targetFolder:GetChildren()) do
+                        if k:IsA("Model") and k ~= char then
                             local kr = k:FindFirstChild("HumanoidRootPart"); local kh = k:FindFirstChildOfClass("Humanoid")
                             if kr and kh and kh.Health > 0 then
                                 local d = (kr.Position - myRoot.Position).Magnitude
@@ -1672,7 +1400,7 @@ end
 -- COMBAT TAB
 local CombatLeft = Tabs.Combat:AddLeftGroupbox("Block & Punch", "swords")
 CombatLeft:AddToggle("AutoBlock", {
-    Text = "Auto Block (Anim-priority + learn)",
+    Text = "Auto Block (Sound + Anim)",
     Default = false,
     Callback = setAutoBlock,
 })
@@ -1683,210 +1411,444 @@ CombatLeft:AddToggle("AutoPunch", {
 })
 CombatLeft:AddSlider("PunchSmoothness", {
     Text = "Punch Tracking Smoothness",
-    Min = 1, Max = 100, Default = 80, Rounding = 0,
+    Min = 1,
+    Max = 100,
+    Default = 80,
+    Rounding = 0,
     Callback = function(v) CONFIG.AutoPunchAccuracy = v end,
 })
 CombatLeft:AddToggle("DebugLog", {
-    Text = "Debug Log", Default = true,
+    Text = "Debug Log",
+    Default = true,
     Callback = function(v) CONFIG.DEBUG = v end,
 })
 
 local PunchAimGroup = Tabs.Combat:AddLeftGroupbox("Punch Aimbot", "crosshair")
 PunchAimGroup:AddToggle("PunchAimbot", {
-    Text = "Enable Punch Aimbot", Default = false,
+    Text = "Enable Punch Aimbot",
+    Default = false,
     Callback = function(v) CONFIG.PunchAimbot = v end,
 })
 PunchAimGroup:AddSlider("PunchPrediction", {
-    Text = "Prediction", Min = 0, Max = 1, Default = 0.3, Rounding = 2,
+    Text = "Prediction",
+    Min = 0,
+    Max = 1,
+    Default = 0.3,
+    Rounding = 2,
     Callback = function(v) CONFIG.Prediction = v end,
 })
 PunchAimGroup:AddSlider("AimbotRange", {
-    Text = "Aimbot Range", Min = 10, Max = 200, Default = 100, Rounding = 0,
+    Text = "Aimbot Range",
+    Min = 10,
+    Max = 200,
+    Default = 100,
+    Rounding = 0,
     Callback = function(v) CONFIG.AimbotRange = v end,
 })
 PunchAimGroup:AddSlider("DepthOffset", {
-    Text = "Depth Offset", Min = -5, Max = 5, Default = 0, Rounding = 1,
+    Text = "Depth Offset",
+    Min = -5,
+    Max = 5,
+    Default = 0,
+    Rounding = 1,
     Callback = function(v) CONFIG.DepthOffset = v end,
 })
 
 local CombatRight = Tabs.Combat:AddRightGroupbox("Hitbox (Visual)", "box")
 CombatRight:AddToggle("ShowHitboxVisual", {
-    Text = "Show Hitbox Visual", Default = true,
+    Text = "Show Hitbox Visual",
+    Default = true,
     Callback = function(v) CONFIG.ShowHitboxVisual = v end,
 })
 CombatRight:AddToggle("ShowOutline", {
-    Text = "Show Outline", Default = true,
+    Text = "Show Outline",
+    Default = true,
     Callback = function(v) CONFIG.ShowOutline = v end,
 })
 CombatRight:AddSlider("HitboxMultiplier", {
-    Text = "Hitbox Multiplier", Min = 0.1, Max = 5, Default = 1, Rounding = 1,
+    Text = "Hitbox Multiplier",
+    Min = 0.1,
+    Max = 5,
+    Default = 1,
+    Rounding = 1,
     Callback = function(v) CONFIG.HitboxMultiplier = v end,
 })
 CombatRight:AddSlider("HitboxDistance", {
-    Text = "Hitbox Distance", Min = 1, Max = 20, Default = 3, Rounding = 1,
+    Text = "Hitbox Distance",
+    Min = 1,
+    Max = 20,
+    Default = 3,
+    Rounding = 1,
     Callback = function(v) CONFIG.HitboxDistance = v end,
 })
 CombatRight:AddSlider("HitboxTransparency", {
-    Text = "Hitbox Transparency", Min = 0, Max = 1, Default = 0.8, Rounding = 2,
+    Text = "Hitbox Transparency",
+    Min = 0,
+    Max = 1,
+    Default = 0.8,
+    Rounding = 2,
     Callback = function(v) CONFIG.HitboxTransparency = v end,
 })
 CombatRight:AddSlider("OutlineTransparency", {
-    Text = "Outline Transparency", Min = 0, Max = 1, Default = 0.6, Rounding = 2,
+    Text = "Outline Transparency",
+    Min = 0,
+    Max = 1,
+    Default = 0.6,
+    Rounding = 2,
     Callback = function(v) CONFIG.OutlineTransparencyValue = v end,
 })
 CombatRight:AddLabel("Hitbox Color"):AddColorPicker("HitboxColor", {
-    Default = CONFIG.HitboxColor, Title = "Hitbox Color",
+    Default = CONFIG.HitboxColor,
+    Title = "Hitbox Color",
     Callback = function(v) CONFIG.HitboxColor = v end,
 })
 
 -- SURVIVAL TAB
 local SurvLeft = Tabs.Survival:AddLeftGroupbox("Dusekkar & Chance", "target")
 SurvLeft:AddToggle("SilentAimDusekkar", {
-    Text = "Silent Aim Dusekkar", Default = false,
+    Text = "Silent Aim Dusekkar",
+    Default = false,
     Callback = function(v)
         CONFIG.SilentAimDusekkar = v
         _SilentAimDusekkarEnabled = v
         if v then pcall(EnsureDusekkarHook) end
     end,
 })
+SurvLeft:AddDropdown("SilentAimTarget", {
+    Values = { "Killers", "Survivors" },
+    Default = "Killers",
+    Multi = false,
+    Text = "Silent Aim Target",
+    Callback = function(val) CONFIG.SilentAimTarget = val end,
+})
 SurvLeft:AddDropdown("ShootAimMethod", {
     Values = { "HumanoidRoot Lock", "HumanoidRoot Lock + Camera Lock" },
-    Default = 1, Multi = false, Text = "Aim method",
+    Default = 1,
+    Multi = false,
+    Text = "Aim method",
     Callback = function(val) CONFIG.Shoot_Aim_helper_method = val end,
 })
 SurvLeft:AddToggle("ShootAimHelper", {
-    Text = "Shoot Aim helper", Default = CONFIG.Shoot_Aim_helper,
-    Callback = function(val) CONFIG.Shoot_Aim_helper = val; SetupShootAimHelper() end,
+    Text = "Shoot Aim helper",
+    Default = CONFIG.Shoot_Aim_helper,
+    Callback = function(val)
+        CONFIG.Shoot_Aim_helper = val
+        SetupShootAimHelper()
+    end,
 })
 SurvLeft:AddSlider("ShootLockAim", {
-    Text = "Lock Aim (seconds)", Min = 1, Max = 2, Default = CONFIG.Shoot_Aim_helper_look_loock, Rounding = 1,
+    Text = "Lock Aim (seconds)",
+    Min = 1,
+    Max = 2,
+    Default = CONFIG.Shoot_Aim_helper_look_loock,
+    Rounding = 1,
     Callback = function(val) CONFIG.Shoot_Aim_helper_look_loock = val end,
 })
 SurvLeft:AddToggle("Shoot360Spin", {
-    Text = "Shoot 360 Spin", Default = CONFIG.Shoot_360_Spin,
+    Text = "Shoot 360 Spin",
+    Default = CONFIG.Shoot_360_Spin,
     Callback = function(val) CONFIG.Shoot_360_Spin = val end,
 })
 SurvLeft:AddToggle("AutoCoinFlip", {
-    Text = "Auto Coin Flip", Default = CONFIG.AutoCoinFlip,
-    Callback = function(val) CONFIG.AutoCoinFlip = val; SetupAutoCoinFlip() end,
+    Text = "Auto Coin Flip",
+    Default = CONFIG.AutoCoinFlip,
+    Callback = function(val)
+        CONFIG.AutoCoinFlip = val
+        SetupAutoCoinFlip()
+    end,
 })
 
 local SurvRight = Tabs.Survival:AddRightGroupbox("Veeronica & Shedletsky", "user")
 SurvRight:AddToggle("VeerAutoTrick", {
-    Text = "Auto Trick (Veeronica)", Default = false,
-    Callback = function(v) if v then VeerATStart() else VeerATStop() end end,
+    Text = "Auto Trick (Veeronica)",
+    Default = false,
+    Callback = function(v)
+        if v then VeerATStart() else VeerATStop() end
+    end,
 })
 SurvRight:AddToggle("ShadAutoSlash", {
-    Text = "Auto Slash (Shedletsky)", Default = false,
-    Callback = function(v) ShadAutoSlash.Enabled = v; ShadAutoSlash_FUNC() end,
+    Text = "Auto Slash (Shedletsky)",
+    Default = false,
+    Callback = function(v)
+        ShadAutoSlash.Enabled = v
+        ShadAutoSlash_FUNC()
+    end,
 })
 SurvRight:AddSlider("SlashDelay", {
-    Text = "Slash Delay", Min = 0.05, Max = 1, Default = 0.1, Rounding = 2,
-    Callback = function(v) ShadAutoSlash.Delay = v; if ShadAutoSlash.Enabled then ShadAutoSlash_FUNC() end end,
+    Text = "Slash Delay",
+    Min = 0.05,
+    Max = 1,
+    Default = 0.1,
+    Rounding = 2,
+    Callback = function(v)
+        ShadAutoSlash.Delay = v
+        if ShadAutoSlash.Enabled then ShadAutoSlash_FUNC() end
+    end,
 })
 SurvRight:AddSlider("SlashDistance", {
-    Text = "Slash Distance", Min = 3, Max = 30, Default = 10, Rounding = 0,
+    Text = "Slash Distance",
+    Min = 3,
+    Max = 30,
+    Default = 10,
+    Rounding = 0,
     Callback = function(v) ShadAutoSlash.Distance = v end,
 })
 
 -- COMBAT KILLER TAB
 local KillerLeft = Tabs.Killer:AddLeftGroupbox("Void Rush (Noli)", "skull")
 KillerLeft:AddToggle("VoidRushControl", {
-    Text = "Void Rush Control (Noli)", Default = false,
+    Text = "Void Rush Control (Noli)",
+    Default = false,
     Callback = setVoidRushControl,
 })
 KillerLeft:AddSlider("NoliInitialTurnMult", {
-    Text = "Noli InitialTurnMult", Min = 100, Max = 5000, Default = 1000, Rounding = 0,
-    Callback = function(v) CONFIG.NoliTurnMult = v; if CONFIG.VoidRushControl then ApplyVoidRushControl() end end,
+    Text = "Noli InitialTurnMult",
+    Min = 100,
+    Max = 5000,
+    Default = 1000,
+    Rounding = 0,
+    Callback = function(v)
+        CONFIG.NoliTurnMult = v
+        if CONFIG.VoidRushControl then ApplyVoidRushControl() end
+    end,
 })
 KillerLeft:AddSlider("NoliTurnSpeed", {
-    Text = "Noli TurnSpeed", Min = 1000, Max = 50000, Default = 10000, Rounding = 0,
-    Callback = function(v) CONFIG.NoliTurnSpeed = v; if CONFIG.VoidRushControl then ApplyVoidRushControl() end end,
+    Text = "Noli TurnSpeed",
+    Min = 1000,
+    Max = 50000,
+    Default = 10000,
+    Rounding = 0,
+    Callback = function(v)
+        CONFIG.NoliTurnSpeed = v
+        if CONFIG.VoidRushControl then ApplyVoidRushControl() end
+    end,
 })
-KillerLeft:AddButton({ Text = "Force Apply Void Rush", Func = function() ApplyVoidRushControl() end })
+KillerLeft:AddButton({
+    Text = "Force Apply Void Rush",
+    Func = function() ApplyVoidRushControl() end,
+})
 
 -- ESP TAB
 local EspLeft = Tabs.ESP:AddLeftGroupbox("Player ESP", "eye")
 EspLeft:AddToggle("EspKiller", {
-    Text = "Killer ESP", Default = false,
+    Text = "Killer ESP",
+    Default = false,
     Callback = function(v) ESP_CFG.EspKiller = v end,
-}):AddColorPicker("KillerColor", { Default = ESP_CFG.killerColor, Title = "Killer Color", Callback = function(c) ESP_CFG.killerColor = c end })
+}):AddColorPicker("KillerColor", {
+    Default = ESP_CFG.killerColor,
+    Title = "Killer Color",
+    Callback = function(c) ESP_CFG.killerColor = c end,
+})
 EspLeft:AddToggle("EspSurv", {
-    Text = "Survivor ESP", Default = false,
+    Text = "Survivor ESP",
+    Default = false,
     Callback = function(v) ESP_CFG.EspSurv = v end,
-}):AddColorPicker("SurvivorColor", { Default = ESP_CFG.survivorColor, Title = "Survivor Color", Callback = function(c) ESP_CFG.survivorColor = c end })
+}):AddColorPicker("SurvivorColor", {
+    Default = ESP_CFG.survivorColor,
+    Title = "Survivor Color",
+    Callback = function(c) ESP_CFG.survivorColor = c end,
+})
 
 local EspRight = Tabs.ESP:AddRightGroupbox("Object & Style", "package")
 EspRight:AddToggle("EspGen", {
-    Text = "Generator ESP", Default = false,
+    Text = "Generator ESP",
+    Default = false,
     Callback = function(v) ESP_CFG.EspGen = v end,
-}):AddColorPicker("GeneratorColor", { Default = ESP_CFG.generatorColor, Title = "Generator Color", Callback = function(c) ESP_CFG.generatorColor = c end })
+}):AddColorPicker("GeneratorColor", {
+    Default = ESP_CFG.generatorColor,
+    Title = "Generator Color",
+    Callback = function(c) ESP_CFG.generatorColor = c end,
+})
 EspRight:AddToggle("EspItem", {
-    Text = "Item ESP", Default = false,
+    Text = "Item ESP",
+    Default = false,
     Callback = function(v) ESP_CFG.EspItem = v end,
-}):AddColorPicker("ItemColor", { Default = ESP_CFG.itemColor, Title = "Item Color", Callback = function(c) ESP_CFG.itemColor = c end })
+}):AddColorPicker("ItemColor", {
+    Default = ESP_CFG.itemColor,
+    Title = "Item Color",
+    Callback = function(c) ESP_CFG.itemColor = c end,
+})
 EspRight:AddToggle("EspGear", {
-    Text = "Gear ESP", Default = false,
+    Text = "Gear ESP",
+    Default = false,
     Callback = function(v) ESP_CFG.EspGear = v end,
-}):AddColorPicker("GearColor", { Default = ESP_CFG.gearColor, Title = "Gear Color", Callback = function(c) ESP_CFG.gearColor = c end })
-EspRight:AddToggle("OutlineOnly", { Text = "Outline Only", Default = false, Callback = function(v) ESP_CFG.OutlineOnly = v end })
-EspRight:AddToggle("NoOutline", { Text = "Fill Only (No Outline)", Default = false, Callback = function(v) ESP_CFG.NoOutline = v end })
+}):AddColorPicker("GearColor", {
+    Default = ESP_CFG.gearColor,
+    Title = "Gear Color",
+    Callback = function(c) ESP_CFG.gearColor = c end,
+})
+EspRight:AddToggle("OutlineOnly", {
+    Text = "Outline Only",
+    Default = false,
+    Callback = function(v) ESP_CFG.OutlineOnly = v end,
+})
+EspRight:AddToggle("NoOutline", {
+    Text = "Fill Only (No Outline)",
+    Default = false,
+    Callback = function(v) ESP_CFG.NoOutline = v end,
+})
 EspRight:AddButton({
     Text = "Clear All ESP",
     Func = function()
         for m, _ in pairs(ESP_Cache) do ESP_Drop(m) end
-        ESP_Cache = {}; ESP_GearCache = {}
+        ESP_Cache = {}
+        ESP_GearCache = {}
     end,
 })
 
 -- MISC TAB
 local MiscLeft = Tabs.Misc:AddLeftGroupbox("General & Fix Lag", "box")
-MiscLeft:AddToggle("Fullbright", { Text = "Fullbright", Default = false, Callback = setFullbright })
-MiscLeft:AddToggle("InfStamina", { Text = "Infinite Stamina", Default = false, Callback = setInfStamina })
+MiscLeft:AddToggle("Fullbright", {
+    Text = "Fullbright",
+    Default = false,
+    Callback = setFullbright,
+})
+MiscLeft:AddToggle("InfStamina", {
+    Text = "Infinite Stamina",
+    Default = false,
+    Callback = setInfStamina,
+})
 MiscLeft:AddToggle("LowGraphics", {
-    Text = "Enable Low Graphics (Fix Lag)", Default = false,
-    Callback = function(v) if v then EnableLG() else DisableLG() end end,
+    Text = "Enable Low Graphics (Fix Lag)",
+    Default = false,
+    Callback = function(v)
+        if v then EnableLG() else DisableLG() end
+    end,
 })
 
 local InvisGroup = Tabs.Misc:AddLeftGroupbox("Invisible", "ghost")
 InvisGroup:AddToggle("InvisibleToggle", {
-    Text = "Invisible", Default = false, Callback = setInvisible,
-}):AddKeyPicker("InvisibleKey", { Default = "G", SyncToggleState = true, Mode = "Toggle", Text = "Invisible Key" })
+    Text = "Invisible",
+    Default = false,
+    Callback = setInvisible,
+}):AddKeyPicker("InvisibleKey", {
+    Default = "G",
+    SyncToggleState = true,
+    Mode = "Toggle",
+    Text = "Invisible Key",
+})
 InvisGroup:AddInput("InvisibleOffset", {
-    Default = "-200000", Numeric = true, Finished = false, Text = "Y Offset",
-    Tooltip = "CFrame Y offset (mặc định -200000)", Placeholder = "-200000",
-    Callback = function(val) local n = tonumber(val); if n then InvisState.OffsetY = n end end,
+    Default = "-200000",
+    Numeric = true,
+    Finished = false,
+    Text = "Y Offset",
+    Tooltip = "CFrame Y offset (mặc định -200000)",
+    Placeholder = "-200000",
+    Callback = function(val)
+        local n = tonumber(val)
+        if n then
+            InvisState.OffsetY = n
+        end
+    end,
 })
 
 local MiscRight = Tabs.Misc:AddRightGroupbox("Camera FOV", "video")
 MiscRight:AddSlider("FOVValue", {
-    Text = "FOV Value", Min = MIN_FOV, Max = MAX_FOV, Default = 120, Rounding = 0,
+    Text = "FOV Value",
+    Min = MIN_FOV,
+    Max = MAX_FOV,
+    Default = 120,
+    Rounding = 0,
     Callback = setFOV,
 })
-MiscRight:AddButton({ Text = "Reset FOV", Func = resetFOV })
+MiscRight:AddButton({
+    Text = "Reset FOV",
+    Func = resetFOV,
+})
 
 -- AUTO BACKSTAB TAB
 local BsLeft = Tabs.Backstab:AddLeftGroupbox("Backstab", "zap")
-BsLeft:AddToggle("BsEnabled", { Text = "Enable Auto Backstab", Default = false, Callback = function(v) bsEnabled = v end })
-BsLeft:AddToggle("BsDashstab", { Text = "Enable Dashstab", Default = false, Callback = function(v) bsDashstabEnabled = v end })
-BsLeft:AddToggle("BsAutoStuds", { Text = "Auto Studs", Default = false, Callback = function(v) bsAutoStuds = v end })
-BsLeft:AddToggle("BsDetectPing", { Text = "Detect Ping", Default = false, Callback = function(v) bsDetectPing = v end })
-BsLeft:AddToggle("BsMoreDirect", { Text = "More Direct", Default = false, Callback = function(v) bsMoreDirect = v end })
-BsLeft:AddToggle("BsDistCheck", { Text = "Distance Check", Default = false, Callback = function(v) bsDistCheck = v end })
+BsLeft:AddToggle("BsEnabled", {
+    Text = "Enable Auto Backstab",
+    Default = false,
+    Callback = function(v) bsEnabled = v end,
+})
+BsLeft:AddToggle("BsDashstab", {
+    Text = "Enable Dashstab",
+    Default = false,
+    Callback = function(v) bsDashstabEnabled = v end,
+})
+BsLeft:AddToggle("BsAutoStuds", {
+    Text = "Auto Studs",
+    Default = false,
+    Callback = function(v) bsAutoStuds = v end,
+})
+BsLeft:AddToggle("BsDetectPing", {
+    Text = "Detect Ping",
+    Default = false,
+    Callback = function(v) bsDetectPing = v end,
+})
+BsLeft:AddToggle("BsMoreDirect", {
+    Text = "More Direct",
+    Default = false,
+    Callback = function(v) bsMoreDirect = v end,
+})
+BsLeft:AddToggle("BsDistCheck", {
+    Text = "Distance Check",
+    Default = false,
+    Callback = function(v) bsDistCheck = v end,
+})
 
 local BsRight = Tabs.Backstab:AddRightGroupbox("Settings", "sliders")
-BsRight:AddSlider("BsDistCheckStuds", { Text = "Distance Check Studs", Min = 1, Max = 20, Default = 7, Rounding = 1, Callback = function(v) bsDistCheckStuds = v end })
-BsRight:AddSlider("BsStartDelay", { Text = "Start Delay", Min = 0, Max = 1, Default = 0.05, Rounding = 2, Callback = function(v) bsStartDelay = v end })
-BsRight:AddSlider("BsDuration", { Text = "Duration", Min = 0.05, Max = 1, Default = 0.2, Rounding = 2, Callback = function(v) bsDuration = v end })
-BsRight:AddSlider("BsBehindStuds", { Text = "Behind Studs", Min = 1, Max = 10, Default = 4, Rounding = 1, Callback = function(v) bsBehindStuds = v end })
-BsRight:AddSlider("BsAutoStandStuds", { Text = "Auto Stand Studs", Min = 1, Max = 10, Default = 5.5, Rounding = 1, Callback = function(v) bsAutoStandStuds = v end })
-BsRight:AddSlider("BsAutoRunStuds", { Text = "Auto Run Studs", Min = 1, Max = 10, Default = 3.4, Rounding = 1, Callback = function(v) bsAutoRunStuds = v end })
+BsRight:AddSlider("BsDistCheckStuds", {
+    Text = "Distance Check Studs",
+    Min = 1,
+    Max = 20,
+    Default = 7,
+    Rounding = 1,
+    Callback = function(v) bsDistCheckStuds = v end,
+})
+BsRight:AddSlider("BsStartDelay", {
+    Text = "Start Delay",
+    Min = 0,
+    Max = 1,
+    Default = 0.05,
+    Rounding = 2,
+    Callback = function(v) bsStartDelay = v end,
+})
+BsRight:AddSlider("BsDuration", {
+    Text = "Duration",
+    Min = 0.05,
+    Max = 1,
+    Default = 0.2,
+    Rounding = 2,
+    Callback = function(v) bsDuration = v end,
+})
+BsRight:AddSlider("BsBehindStuds", {
+    Text = "Behind Studs",
+    Min = 1,
+    Max = 10,
+    Default = 4,
+    Rounding = 1,
+    Callback = function(v) bsBehindStuds = v end,
+})
+BsRight:AddSlider("BsAutoStandStuds", {
+    Text = "Auto Stand Studs",
+    Min = 1,
+    Max = 10,
+    Default = 5.5,
+    Rounding = 1,
+    Callback = function(v) bsAutoStandStuds = v end,
+})
+BsRight:AddSlider("BsAutoRunStuds", {
+    Text = "Auto Run Studs",
+    Min = 1,
+    Max = 10,
+    Default = 3.4,
+    Rounding = 1,
+    Callback = function(v) bsAutoRunStuds = v end,
+})
 
 -- UI SETTINGS TAB
 local UiMenuGroup = Tabs["UI Settings"]:AddLeftGroupbox("Menu", "wrench")
-UiMenuGroup:AddButton({ Text = "Unload", Func = function() Library:Unload() end })
+UiMenuGroup:AddButton({
+    Text = "Unload",
+    Func = function() Library:Unload() end,
+})
 UiMenuGroup:AddLabel("Menu bind"):AddKeyPicker("MenuKeybind", {
-    Default = "RightShift", NoUI = true, Text = "Menu keybind",
+    Default = "RightShift",
+    NoUI = true,
+    Text = "Menu keybind",
 })
 Library.ToggleKeybind = Options.MenuKeybind
 
@@ -1900,4 +1862,4 @@ SaveManager:BuildConfigSection(Tabs["UI Settings"])
 ThemeManager:ApplyToTab(Tabs["UI Settings"])
 SaveManager:LoadAutoloadConfig()
 
-log("NIGHTSAKEN 1.1.4 loaded (Fix log nil + AutoBlock Anim-priority + Sound-learn + Slasher fallback)")
+log("NIGHTSAKEN 1.1.2 loaded")
